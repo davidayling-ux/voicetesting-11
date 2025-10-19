@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Voice Practice — Live Indicators</title>
+
+<!-- jsPDF for PDF export -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<style>
+  :root{
+    --bg:#f7f9fc; --card:#fff; --accent:#0d6efd; --ok:#198754; --warn:#fd7e14; --bad:#dc3545;
+  }
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:var(--bg);color:#111;margin:0;padding:18px}
+  .container{max-width:920px;margin:0 auto}
+  h1{font-size:20px;margin:0 0 12px}
+  .controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  button{padding:8px 12px;border-radius:8px;border:1px solid #cbd5e1;background:var(--card);cursor:pointer}
+  .primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .word-box{font-size:36px;font-weight:700;margin:14px 0;padding:18px;border:1px dashed #e2e8f0;border-radius:10px;background:var(--card)}
+  .status{margin-top:8px;font-weight:600}
+  audio{width:100%;margin-top:10px}
+  .indicators{display:flex;gap:12px;align-items:center;margin-top:10px;flex-wrap:wrap}
+  .indicator{display:flex;gap:8px;align-items:center;font-size:14px}
+  .dot{width:12px;height:12px;border-radius:50%;background:#e2e8f0;box-shadow:0 0 0 2px rgba(0,0,0,0.03) inset}
+  .dot.recording{background:var(--bad)}
+  .dot.playing{background:var(--ok)}
+  .dot.tts{background:#0ea5e9}
+  .pill{display:inline-block;padding:6px 10px;border-radius:999px;background:#f1f5f9;border:1px solid #e2e8f0}
+  .warning{background:#fffbeb;border:1px solid #f5e1a4;padding:10px;border-radius:6px;margin-top:10px}
+  table{width:100%;border-collapse:collapse;margin-top:14px}
+  th,td{border:1px solid #e6eef6;padding:8px;text-align:left;font-size:14px;background:var(--card)}
+  th{background:#f3f4f6}
+  label{display:block;margin-top:8px}
+  input[type=text], input[type=email]{width:100%; padding:8px;border-radius:6px;border:1px solid #cbd5e1}
+  .tiny{font-size:12px;color:#475569;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Voice Practice — Live Recording & Playback Indicators</h1>
+
+  <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+    <div class="pill" id="progressPill">Word 1 of 5</div>
+    <div style="flex:1; min-width:260px;">
+      <label for="studentName">Name</label>
+      <input id="studentName" type="text" placeholder="Student name">
+      <label for="studentClass">Class</label>
+      <input id="studentClass" type="text" placeholder="Class / Section">
+      <label for="studentEmail">Email</label>
+      <input id="studentEmail" type="email" placeholder="student@example.com">
+    </div>
+  </div>
+
+  <div class="word-box" id="targetWord">algorithm</div>
+
+  <div class="controls">
+    <button id="btnListen">Listen (TTS)</button>
+    <button id="btnStart" class="primary">Start Recording</button>
+    <button id="btnStop" disabled>Stop</button>
+    <button id="btnPlay" disabled>Play</button>
+    <button id="btnRedo" disabled>Re-record</button>
+    <button id="btnNext" disabled>Next (requires Best ≥ 80)</button>
+  </div>
+
+  <div class="indicators" aria-live="polite">
+    <div class="indicator">
+      <div class="dot" id="dotMic" title="Recording state"></div>
+      <div>Recording: <strong id="micState">inactive</strong></div>
+    </div>
+    <div class="indicator">
+      <div class="dot" id="dotPlay" title="Playback state"></div>
+      <div>Playback: <strong id="playState">inactive</strong></div>
+    </div>
+    <div class="indicator">
+      <div class="dot" id="dotTTS" title="TTS state"></div>
+      <div>TTS: <strong id="ttsState">inactive</strong></div>
+    </div>
+  </div>
+
+  <div class="status" id="status">Status: Idle</div>
+
+  <div class="meta" id="transcriptBox" style="display:none;margin-top:8px;">Recognized: <span id="recognizedText" style="font-weight:600"></span>
+    <span id="confSpan" class="pill" style="margin-left:8px;display:none;"></span>
+  </div>
+
+  <div id="scoreBox" style="margin-top:10px;font-size:18px;"></div>
+
+  <audio id="player" controls preload="metadata"></audio>
+
+  <div id="micInstructions" class="warning" style="display:none;">
+    Microphone blocked. Open this page in a new tab (HTTPS), click the lock icon → Microphone → Allow, and ensure OS privacy allows your browser to use the mic.
+  </div>
+
+  <div style="margin-top:18px;">
+    <button id="btnSubmit" disabled>Submit & Generate PDF</button>
+    <button id="btnReset">Reset Session</button>
+  </div>
+
+  <section id="summary" style="display:none; margin-top:18px;">
+    <h3>Session Summary</h3>
+    <table id="summaryTable">
+      <thead><tr><th>#</th><th>Word</th><th>Recognized</th><th>Confidence</th><th>Best Score</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <div class="tiny">
+    Tip: Best ASR experience is on Chrome desktop. If recognition is weak, re-record — the system keeps the best score. Indicators show live recording/playback/tts status.
+  </div>
+</div>
+
+<script>
+/* ---------- Config ---------- */
+const words = ["algorithm","circuit","torque","voltage","resonance"];
+const lang = "en-IN";
+const blend = { textWeight: 0.7, confWeight: 0.3 };
+
+/* ---------- DOM ---------- */
+const progressPill = document.getElementById('progressPill');
+const targetEl = document.getElementById('targetWord');
+const statusEl = document.getElementById('status');
+const btnListen = document.getElementById('btnListen');
+const btnStart = document.getElementById('btnStart');
+const btnStop = document.getElementById('btnStop');
+const btnPlay = document.getElementById('btnPlay');
+const btnRedo = document.getElementById('btnRedo');
+const btnNext = document.getElementById('btnNext');
+const player = document.getElementById('player');
+const transcriptBox = document.getElementById('transcriptBox');
+const recognizedTextEl = document.getElementById('recognizedText');
+const confSpan = document.getElementById('confSpan');
+const scoreBox = document.getElementById('scoreBox');
+const micInstructions = document.getElementById('micInstructions');
+const btnSubmit = document.getElementById('btnSubmit');
+const btnReset = document.getElementById('btnReset');
+const summary = document.getElementById('summary');
+const summaryBody = document.querySelector('#summaryTable tbody');
+
+const dotMic = document.getElementById('dotMic');
+const dotPlay = document.getElementById('dotPlay');
+const dotTTS = document.getElementById('dotTTS');
+const micState = document.getElementById('micState');
+const playState = document.getElementById('playState');
+const ttsState = document.getElementById('ttsState');
+
+const nameInput = document.getElementById('studentName');
+const classInput = document.getElementById('studentClass');
+const emailInput = document.getElementById('studentEmail');
+
+/* ---------- State ---------- */
+let idx = 0;
+let stream = null;
+let recorder = null;
+let chunks = [];
+let recBlobUrl = null;
+let asr = null;
+let asrFinal = null;
+const results = new Array(words.length).fill(null).map((_,i) => ({ i:i+1, target: words[i], bestScore:0, text:'', conf:null, blobUrl:null }));
+
+/* ---------- Helpers & Indicators ---------- */
+function setStatus(text){ statusEl.textContent = 'Status: ' + text; }
+function setMicActive(active){
+  if(active){ dotMic.classList.add('recording'); micState.textContent='active'; }
+  else{ dotMic.classList.remove('recording'); micState.textContent='inactive'; }
+}
+function setPlayActive(active){
+  if(active){ dotPlay.classList.add('playing'); playState.textContent='active'; }
+  else{ dotPlay.classList.remove('playing'); playState.textContent='inactive'; }
+}
+function setTTSActive(active){
+  if(active){ dotTTS.classList.add('tts'); ttsState.textContent='active'; }
+  else{ dotTTS.classList.remove('tts'); ttsState.textContent='inactive'; }
+}
+function pickMime(){
+  const c = ["audio/webm;codecs=opus","audio/webm","audio/mp4"];
+  for(const t of c){ try{ if(MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) return t; }catch(e){} }
+  return "";
+}
+function levenshtein(a,b){
+  a=(a||"").toLowerCase().trim(); b=(b||"").toLowerCase().trim();
+  if(!a.length) return b.length; if(!b.length) return a.length;
+  const dp=Array(b.length+1).fill(0).map((_,i)=>[i]);
+  for(let j=1;j<=a.length;j++) dp[0][j]=j;
+  for(let i=1;i<=b.length;i++){
+    for(let j=1;j<=a.length;j++){
+      const cost = a[j-1]===b[i-1]?0:1;
+      dp[i][j]=Math.min(dp[i-1][j]+1, dp[i][j-1]+1, dp[i-1][j-1]+cost);
+    }
+  }
+  return dp[b.length][a.length];
+}
+function similarity(a,b){ const maxLen=Math.max(a.length,b.length)||1; const dist=levenshtein(a,b); return 1-dist/maxLen; }
+function computeScore(recognized,target,conf){ const sim=similarity(recognized||'',target||''); const c=Number.isFinite(conf)?conf:0.5; return Math.round((blend.textWeight*sim + blend.confWeight*c)*100); }
+
+function setupASR(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR) return null;
+  const r = new SR();
+  r.lang = lang;
+  r.continuous = false;
+  r.interimResults = true;
+  r.maxAlternatives = 3;
+  r.onresult = (e) => {
+    try{
+      const last = e.results[e.results.length-1][0];
+      asrFinal = { text: (last && last.transcript) ? last.transcript.trim() : '', conf: typeof last.confidence === 'number' ? last.confidence : undefined };
+    }catch(err){ console.warn('ASR parse error', err); }
+  };
+  r.onerror = (ev) => { console.warn('ASR error', ev.error); };
+  return r;
+}
+
+/* ---------- UI Flow ---------- */
+function updateUIForWord(){
+  targetEl.textContent = words[idx];
+  progressPill.textContent = `Word ${idx+1} of ${words.length}`;
+  transcriptBox.style.display = 'none';
+  recognizedTextEl.textContent = '';
+  confSpan.style.display = 'none';
+  scoreBox.textContent = `Best score: ${results[idx].bestScore}/100`;
+  scoreBox.style.color = results[idx].bestScore >= 80 ? 'green' : 'inherit';
+  player.src = results[idx].blobUrl || '';
+  btnPlay.disabled = !player.src;
+  btnRedo.disabled = false;
+  btnNext.disabled = results[idx].bestScore < 80;
+  setStatus('Idle — press Start Recording. Re-record until Best ≥ 80.');
+  micInstructions.style.display = 'none';
+  btnSubmit.disabled = !allWordsPassed();
+}
+
+/* ---------- Recording ---------- */
+async function startRecording(){
+  try{
+    asrFinal = null; chunks = []; recBlobUrl = null; micInstructions.style.display='none';
+    setStatus('Requesting microphone...');
+    const mime = pickMime();
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    try{ recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream); }
+    catch(e){ recorder = new MediaRecorder(stream); }
+    recorder.ondataavailable = ev => { if(ev.data && ev.data.size) chunks.push(ev.data); };
+    recorder.onstop = () => {
+      const blob = new Blob(chunks, { type: chunks[0]?.type || 'audio/webm' });
+      recBlobUrl = URL.createObjectURL(blob);
+      player.src = recBlobUrl;
+      results[idx].blobUrl = recBlobUrl;
+      btnPlay.disabled = false;
+      btnRedo.disabled = false;
+    };
+    // start recorder
+    recorder.start();
+    setMicActive(true);
+
+    // start ASR
+    asr = setupASR();
+    try{ asr && asr.start(); } catch(e){ /* ignore */ }
+
+    btnStart.disabled = true; btnStop.disabled = false;
+    setStatus('Recording... speak clearly.');
+  }catch(err){
+    console.error('startRecording error', err);
+    setStatus('Microphone access denied or unavailable.');
+    micInstructions.style.display = 'block';
+    setMicActive(false);
+  }
+}
+
+function stopRecording(){
+  try{ if(recorder && recorder.state !== 'inactive') recorder.stop(); } catch(e){}
+  try{ if(stream){ stream.getTracks().forEach(t => t.stop()); stream = null; } } catch(e){}
+  try{ asr && asr.stop(); } catch(e){}
+  setMicActive(false);
+  btnStop.disabled = true; btnStart.disabled = false;
+  setStatus('Processing...');
+  setTimeout(evaluateRecording, 400);
+}
+
+/* ---------- Evaluate ---------- */
+function evaluateRecording(){
+  const target = words[idx];
+  const text = (asrFinal && asrFinal.text) ? asrFinal.text.trim() : '';
+  const conf = asrFinal && typeof asrFinal.conf === 'number' ? asrFinal.conf : undefined;
+  const attemptScore = text ? computeScore(text, target, conf) : 0;
+
+  // UI
+  recognizedTextEl.textContent = text || '(no speech recognized)';
+  transcriptBox.style.display = 'block';
+  if(typeof conf === 'number'){ confSpan.style.display='inline-block'; confSpan.textContent=`conf: ${(conf*100).toFixed(0)}%`; } else { confSpan.style.display='none'; }
+
+  if(attemptScore > results[idx].bestScore){
+    results[idx].bestScore = attemptScore;
+    results[idx].text = text || results[idx].text;
+    results[idx].conf = typeof conf === 'number' ? conf : results[idx].conf;
+  }
+
+  scoreBox.textContent = `Attempt: ${attemptScore}/100 — Best: ${results[idx].bestScore}/100`;
+  scoreBox.style.color = results[idx].bestScore >= 80 ? 'green' : (results[idx].bestScore >= 50 ? 'orange' : 'red');
+
+  setStatus(results[idx].bestScore >= 80 ? 'Passed — you may move to next word.' : 'Below passing — re-record until Best ≥ 80.');
+  btnNext.disabled = results[idx].bestScore < 80;
+  btnSubmit.disabled = !allWordsPassed();
+}
+
+/* ---------- Navigation ---------- */
+function nextWord(){
+  if(idx < words.length - 1){ idx++; updateUIForWord(); } else { setStatus('All words done. Submit to generate PDF.'); }
+}
+function redo(){ setStatus('Ready to re-record. Press Start Recording.'); }
+
+/* ---------- Utilities ---------- */
+function allWordsPassed(){ return results.every(r => r.bestScore >= 80); }
+
+/* ---------- PDF ---------- */
+async function generatePdf(){
+  const name = (nameInput.value||'').trim();
+  const cls = (classInput.value||'').trim();
+  const email = (emailInput.value||'').trim();
+  if(!name || !cls || !email){ alert('Please fill Name, Class, Email before submitting.'); return; }
+  if(!allWordsPassed()){ alert('All words must have Best ≥ 80 to submit.'); return; }
+  setStatus('Generating PDF...');
+  try{
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+    doc.setFontSize(14); doc.text('Voice Practice — Score Report', 40, 50);
+    doc.setFontSize(11); doc.text(`Name: ${name}`, 40, 80); doc.text(`Class: ${cls}`, 40, 100); doc.text(`Email: ${email}`, 40, 120);
+    let y = 150;
+    doc.text('No', 40, y); doc.text('Word', 80, y); doc.text('Recognized', 200, y); doc.text('Confidence', 420, y); doc.text('Best Score', 500, y);
+    y += 18;
+    results.forEach((r,i)=>{
+      const recText = r.text || '-';
+      const confText = Number.isFinite(r.conf) ? (r.conf*100).toFixed(0)+'%' : '-';
+      const lines = doc.splitTextToSize(recText, 200);
+      doc.text(String(i+1), 40, y);
+      doc.text(r.target, 80, y);
+      doc.text(lines, 200, y);
+      doc.text(confText, 420, y);
+      doc.text((r.bestScore ?? 0) + '/100', 500, y);
+      y += Math.max(18, lines.length * 12);
+      if(y > 750){ doc.addPage(); y = 60; }
+    });
+    doc.setFontSize(10); doc.text(`Generated: ${new Date().toLocaleString()}`, 40, (doc.internal.pageSize.height - 40));
+    const fname = `${name.replace(/\s+/g,'_')}_voice_report.pdf`;
+    doc.save(fname);
+    setStatus('PDF downloaded.');
+    renderSummary();
+  }catch(e){ console.error(e); alert('PDF failed: ' + (e && e.message)); setStatus('PDF generation failed.'); }
+}
+
+/* ---------- Render summary ---------- */
+function renderSummary(){
+  summary.style.display = 'block';
+  summaryBody.innerHTML = '';
+  results.forEach((r,i)=>{
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${i+1}</td><td>${r.target}</td><td>${r.text || '-'}</td><td>${Number.isFinite(r.conf)?(r.conf*100).toFixed(0)+'%':'-'}</td><td>${r.bestScore}/100</td>`;
+    summaryBody.appendChild(tr);
+  });
+}
+
+/* ---------- Events & indicator wiring ---------- */
+btnStart.addEventListener('click', startRecording);
+btnStop.addEventListener('click', stopRecording);
+btnPlay.addEventListener('click', ()=> { if(player.src){ player.play(); } });
+btnRedo.addEventListener('click', redo);
+btnNext.addEventListener('click', nextWord);
+btnListen.addEventListener('click', () => {
+  try{
+    setTTSActive(true);
+    const u = new SpeechSynthesisUtterance(words[idx]);
+    u.lang = lang;
+    u.onend = () => setTTSActive(false);
+    u.onerror = () => setTTSActive(false);
+    window.speechSynthesis.cancel(); window.speechSynthesis.speak(u);
+  }catch(e){ alert('TTS unavailable'); setTTSActive(false); }
+});
+btnSubmit.addEventListener('click', generatePdf);
+btnReset.addEventListener('click', ()=>{
+  if(!confirm('Reset session?')) return;
+  idx = 0;
+  for(let i=0;i<results.length;i++){ results[i] = { i:i+1, target: words[i], bestScore:0, text:'', conf:null, blobUrl:null }; }
+  updateUIForWord(); summary.style.display='none'; setStatus('Session reset.');
+});
+
+player.addEventListener('playing', ()=> setPlayActive(true));
+player.addEventListener('pause', ()=> setPlayActive(false));
+player.addEventListener('ended', ()=> setPlayActive(false));
+player.addEventListener('play', ()=> setPlayActive(true));
+
+/* ---------- Init ---------- */
+updateUIForWord();
+
+// show mic instructions if permission denied
+(async function checkPerm(){
+  try{
+    if(navigator.permissions && navigator.permissions.query){
+      const s = await navigator.permissions.query({ name: 'microphone' });
+      if(s.state === 'denied') micInstructions.style.display = 'block';
+      s.onchange = () => { micInstructions.style.display = s.state === 'denied' ? 'block' : 'none'; };
+    }
+  }catch(e){}
+})();
+
+</script>
+</body>
+</html>
